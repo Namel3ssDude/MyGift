@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Together Booth</title>
+<meta name="claude:search" content="A two-person online photobooth. Each of four snapshots is split in half so two people can each add a photo, pick a theme such as Christmas, love or goth, and download the finished photo strip.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script&family=Mountains+of+Christmas&family=Pacifico&family=Pirata+One&family=Special+Elite&family=Monoton&family=Bangers&display=swap">
+<style>
+:root{--bg:#fbf4f6;--fg:#2b1d24;--card:#fff;--ac:#c23b68;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171116;--fg:#f6eaf0;--card:#251b23;--ac:#e0628c;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#171116;--fg:#f6eaf0;--card:#251b23;--ac:#e0628c;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;text-align:center}
+main{max-width:440px;margin:auto;padding:16px}
+h1{font:700 30px Georgia,serif;margin:4px 0}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:12px 0}
+button,input{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--ac);border-radius:20px;padding:8px 14px}
+input{width:100%}
+button{cursor:pointer}
+button.on,#save{background:var(--ac);color:#fff}
+#booth{position:relative}
+canvas{width:100%;display:block;border-radius:8px}
+#booth button{position:absolute;background:none;border:0;border-radius:0;padding:0}
+#booth button:focus-visible{outline:3px solid var(--ac)}
+#out{max-width:100%}
+</style>
+</head>
+<body>
+<main>
+<h1>Together Booth</h1>
+<p>Tap your half of a snapshot to add a photo. One of you takes the left side, the other the right.</p>
+<div class="row" id="themes"></div>
+<div class="row">
+<input id="left" maxlength="18" placeholder="Left side name" aria-label="Left side name">
+<input id="right" maxlength="18" placeholder="Right side name" aria-label="Right side name">
+<input id="cap" maxlength="34" placeholder="Caption, e.g. miles apart, still us" aria-label="Caption">
+</div>
+<p id="status" role="status">Connecting…</p>
+<div id="booth"><canvas id="c" width="600" height="1700"></canvas></div>
+<div class="row"><button id="save">Download strip</button><button id="copy">Copy our link</button><button id="reset">Start a new strip</button></div>
+<img id="out" alt="Your finished strip" hidden>
+<input type="file" id="file" accept="image/*" hidden>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your two Supabase values here
+const SUPABASE_URL="https://lvomfdxhooaxqgcehnlg.supabase.co";
+const SUPABASE_KEY="sb_publishable_mg7yEPy-cHe6sFPTTD28jQ_f8sPeodQ";
+const T={ // label, top color, bottom color, ink, frame, font
+love:["Love","#ffd9e2","#f3a6bd","#8a1538","#fff","Dancing Script"],
+xmas:["Christmas","#1d5a39","#0b2e1d","#fff4dc","#d9b45b","Mountains of Christmas"],
+goth:["Alt / Goth","#24111b","#050406","#e6dcef","#8d1230","Pirata One"],
+y2k:["Y2K","#bfe3ff","#f4c2ee","#4b1d7a","#fff","Pacifico"],
+film:["Vintage film","#1d1712","#1d1712","#f0dfbd","#f0dfbd","Special Elite"],
+night:["Starry night","#0b1030","#3a2f6b","#ffe9a3","#b9b2e8","Dancing Script"],
+party:["Party / Club","#1a0533","#05010f","#5ff6ff","#ff2bd6","Monoton"],
+anime:["Manga","#fff","#fff","#111","#111","Bangers"]};
+const $=id=>document.getElementById(id),c=$("c"),x=c.getContext("2d");
+let meta={theme:"love",left:"",right:"",cap:""},halves={},imgs={},db,room,busy=0,writes=0,target,ready=false;
+const keys=[];
+for(let i=0;i<4;i++)for(const s of ["L","R"]){
+ const k=i+s;keys.push(k);
+ const b=document.createElement("button");
+ b.setAttribute("aria-label",`Add photo, snapshot ${i+1}, ${s=="L"?"left":"right"} half`);
+ Object.assign(b.style,{left:(s=="L"?5:50)+"%",width:"45%",top:(30+i*380)/17+"%",height:360/17+"%"});
+ b.onclick=()=>{if(!ready)return;target=k;$("file").click()};
+ $("booth").append(b);
+}
+const rnd=n=>{const v=Math.sin(n*127.1)*43758.5;return v-Math.floor(v)};
+function shape(px,py,r,col,kind){
+ x.save();x.translate(px,py);x.fillStyle=x.strokeStyle=col;x.lineWidth=2;x.beginPath();
+ if(kind=="heart"){x.moveTo(0,r);x.bezierCurveTo(-r*1.8,-r*.2,-r*.8,-r*1.4,0,-r*.4);x.bezierCurveTo(r*.8,-r*1.4,r*1.8,-r*.2,0,r);x.fill()}
+ else if(kind=="spark"){x.moveTo(0,-r);for(const [a,b] of [[r,0],[0,r],[-r,0],[0,-r]])x.quadraticCurveTo(0,0,a,b);x.fill()}
+ else if(kind=="flake"){for(let i=0;i<3;i++){x.rotate(Math.PI/3);x.moveTo(-r,0);x.lineTo(r,0)}x.stroke()}
+ else if(kind=="rose"){for(let i=8;i>0;i--){x.beginPath();x.arc(Math.cos(i*2.4)*i,Math.sin(i*2.4)*i,r*i/9,0,7);x.fillStyle=i%2?col:"#4a0718";x.fill()}}
+ else{x.arc(0,0,r,0,7);x.fill()}
+ x.restore();
+}
+function background(th,top,bot){
+ const g=x.createLinearGradient(0,0,0,1700);g.addColorStop(0,top);g.addColorStop(1,bot);
+ x.fillStyle=g;x.fillRect(0,0,600,1700);
+ if(th=="y2k"){x.fillStyle="#ffffff55";for(let r=0;r<43;r++)for(let q=r%2;q<15;q+=2)x.fillRect(q*40,r*40,40,40)}
+ if(th=="party"){ // light beams and confetti
+  for(let i=0;i<8;i++){x.fillStyle=["#ff2bd633","#22e5ff33","#b6ff2e22"][i%3];x.beginPath();x.moveTo(300,-40);const e=i*260-600;x.lineTo(e,1700);x.lineTo(e+150,1700);x.fill()}
+  for(let i=0;i<300;i++){x.fillStyle=["#ff2bd6","#22e5ff","#b6ff2e","#ffe14d"][i%4];x.save();x.translate(rnd(i)*600,rnd(i+400)*1700);x.rotate(rnd(i+800)*6);x.fillRect(0,0,10,4);x.restore()}
+ }
+ if(th=="anime"){ // screentone dots
+  x.fillStyle="#0003";for(let r=0;r<213;r++)for(let q=0;q<75;q++){x.beginPath();x.arc(q*8+(r%2)*4,r*8,1.2,0,7);x.fill()}
+ }
+ const kind={love:"heart",xmas:"flake",y2k:"spark",night:"spark",film:"dot",goth:"dot"}[th];
+ const col={love:"#ffffff99",xmas:"#ffffff55",y2k:"#fff",night:"#ffe9a3aa",film:"#f0dfbd22",goth:"#ffffff22"}[th];
+ for(let i=0;i<260;i++)shape(rnd(i)*600,rnd(i+500)*1700,2+rnd(i+900)*(th=="film"||th=="goth"?2:9),col,kind);
+}
+function web(px,py,dx,dy){
+ x.strokeStyle="#e6dcef99";x.lineWidth=1.5;x.beginPath();
+ const p=(i,r)=>[px+dx*Math.cos(i*Math.PI/8)*r,py+dy*Math.sin(i*Math.PI/8)*r];
+ for(let i=0;i<5;i++){x.moveTo(px,py);x.lineTo(...p(i,110))}
+ for(let r=30;r<=90;r+=30){x.moveTo(...p(0,r));for(let i=1;i<5;i++)x.quadraticCurveTo(...p(i-.5,r*.8),...p(i,r))}
+ x.stroke();
+}
+function decorate(th,frame){
+ x.strokeStyle=frame;x.lineWidth=th=="film"?3:8;
+ for(let i=0;i<4;i++)x.strokeRect(30,30+i*380,540,360);
+ if(th=="love"){for(let i=0;i<4;i++){const y=30+i*380;shape(i%2?560:40,y+8,24,"#d6336c","heart");shape(i%2?532:68,y-6,12,"#fff","heart")}
+  for(let q=0;q<=600;q+=30){shape(q,0,17,"#fff");shape(q,1700,17,"#fff")}}
+ if(th=="xmas"){for(const bx of [14,586]){x.strokeStyle="#0006";x.lineWidth=2;x.beginPath();x.moveTo(bx,0);x.lineTo(bx,1700);x.stroke();
+   for(let y=30,n=0;y<1700;y+=55,n++){x.shadowBlur=14;x.shadowColor=["#ff5252","#ffd54f","#64b5f6"][n%3];shape(bx,y,8,x.shadowColor);x.shadowBlur=0}}
+  for(let q=0;q<=600;q+=45)shape(q,1710,35+rnd(q)*15,"#fff")}
+ if(th=="goth"){web(0,0,1,1);web(600,0,-1,1);for(const [a,b] of [[45,390],[555,770],[45,1150],[70,1600],[530,1600]])shape(a,b,28,"#a3163a","rose")}
+ if(th=="y2k")for(let i=0;i<14;i++)shape(i%2?572:28,60+i*110,14+rnd(i)*14,i%3?"#fff":"#ff5fc8","spark");
+ if(th=="film"){x.fillStyle="#f0dfbd";for(let y=20;y<1700;y+=42){x.fillRect(6,y,16,24);x.fillRect(578,y,16,24)}}
+ if(th=="party"){x.shadowBlur=22;x.lineWidth=5;for(let i=0;i<4;i++){x.shadowColor=x.strokeStyle=i%2?"#22e5ff":"#ff2bd6";x.strokeRect(30,30+i*380,540,360)}x.shadowBlur=0;
+  for(const bx of [55,545]){shape(bx,1600,42,"#9aa6c4");x.fillStyle="#fff";for(let r=-4;r<4;r++)for(let q=-4;q<4;q++)if(r*r+q*q<14&&(r+q)%2)x.fillRect(bx+q*9,1600+r*9,8,8);shape(bx+28,1565,16,"#fff","spark")}}
+ if(th=="anime"){
+  for(let i=0;i<4;i++){const y=30+i*380;
+   x.strokeStyle="#111";x.lineWidth=10;x.strokeRect(30,y,540,360);
+   for(const [w,c] of [[14,"#111"],[8,"#fff"]]){x.lineWidth=w;x.strokeStyle=c;x.beginPath();x.moveTo(314,y);x.lineTo(286,y+360);x.stroke()} // slanted gutter
+   x.strokeStyle="#111";x.lineWidth=2;const cx=i%2?30:570;
+   for(let n=0;n<22;n++){const a=(i%2?0:Math.PI/2)+n/21*Math.PI/2*(i%2?1:1),d=i%2?1:1;x.beginPath();x.moveTo(cx+Math.cos(a)*(55+rnd(n+i)*45)*d,y+Math.sin(a)*(55+rnd(n+i)*45));x.lineTo(cx+Math.cos(a)*5,y+Math.sin(a)*5);x.stroke()}
+   const bx=i%2?495:105,by=y+325;
+   x.fillStyle="#fff";x.lineWidth=3;x.beginPath();x.ellipse(bx,by,72,30,0,0,7);x.fill();x.stroke();
+   x.fillStyle="#111";x.font='26px "Bangers",Impact,sans-serif';x.fillText(["DOKI DOKI!","MISS YOU!","SO CUTE!","LOVE YOU!"][i],bx,by+2,130);
+  }
+ }
+ if(th=="night"){x.shadowColor="#ffe9a3";x.shadowBlur=25;x.fillStyle="#ffe9a3";x.beginPath();x.arc(520,1580,34,.5,5);x.quadraticCurveTo(500,1580,550,1596);x.fill();x.shadowBlur=0}
+}
+function draw(){
+ const th=T[meta.theme]?meta.theme:"love",[,top,bot,ink,frame,font]=T[th];
+ background(th,top,bot);
+ x.textAlign="center";x.textBaseline="middle";
+ keys.forEach(k=>{
+  const i=+k[0],L=k[1]=="L",px=L?30:300,py=30+i*380,im=imgs[k];
+  if(im&&im.complete&&im.naturalWidth){
+   const s=Math.max(270/im.width,360/im.height),w=270/s,h=360/s;
+   x.save();if(meta.theme=="film")x.filter="sepia(.7)";if(meta.theme=="goth"||meta.theme=="anime")x.filter="grayscale(1) contrast(1.3)";
+   x.drawImage(im,(im.width-w)/2,(im.height-h)/2,w,h,px,py,270,360);x.restore();
+  }else{
+   x.fillStyle=L?"#ffffffdd":"#ffffffbb";x.fillRect(px,py,270,360);
+   x.fillStyle="#444";x.font="26px sans-serif";
+   x.fillText("+ add photo",px+135,py+160);
+   x.fillText((L?meta.left:meta.right)||(L?"left side":"right side"),px+135,py+205,250);
+  }
+ });
+decorate(th,frame);
+ x.fillStyle=ink;x.font=`48px "${font}",Georgia,serif`;x.fillText(meta.cap||"together, even from afar",300,1580,540);
+ x.font="26px Georgia,serif";
+ x.fillText([meta.left,meta.right].filter(Boolean).join(" & "),300,1630,540);
+ x.fillText(new Date().toLocaleDateString(),300,1668);
+}
+function sync(){
+ for(const b of $("themes").children){const on=b.dataset.k==meta.theme;b.classList.toggle("on",on);b.setAttribute("aria-pressed",on)}
+ for(const f of ["left","right","cap"])if(document.activeElement!=$(f))$(f).value=meta[f]||"";
+ draw();
+}
+function load(){
+ for(const k of keys){
+  const u=halves[k]&&halves[k].url;
+  if(!u)delete imgs[k];
+  else if(!imgs[k]||imgs[k].dataset.u!=u){const im=new Image();im.crossOrigin="anonymous";im.dataset.u=u;im.onload=draw;im.src=u;imgs[k]=im}
+ }
+ draw();
+}
+const say=t=>$("status").textContent=t;
+async function put(key,value){
+ busy++;writes++;
+ try{const {error}=await db.from("booth").upsert({room,key,value});if(error)throw error}
+ finally{busy--}
+}
+async function setMeta(o){
+ Object.assign(meta,o);sync();
+ if(db)try{await put("meta",{...meta})}catch(e){say("Couldn’t share that change. Check your connection and setup.")}
+}
+for(const k in T){const b=document.createElement("button");b.dataset.k=k;b.textContent=T[k][0];b.onclick=()=>ready&&setMeta({theme:k});$("themes").append(b)}
+for(const f of ["left","right","cap"])$(f).onchange=e=>ready&&setMeta({[f]:e.target.value});
+$("file").onchange=async e=>{
+ const f=e.target.files[0],k=target;e.target.value="";if(!f)return;
+ say("Adding photo…");
+ try{
+  const bm=await createImageBitmap(f),s=Math.min(1,1000/Math.max(bm.width,bm.height));
+  const t=document.createElement("canvas");t.width=bm.width*s;t.height=bm.height*s;
+  t.getContext("2d").drawImage(bm,0,0,t.width,t.height);
+  const blob=await new Promise(r=>t.toBlob(r,"image/jpeg",.85));
+  if(db){
+   const path=room+"/"+crypto.randomUUID()+".jpg";
+   const {error}=await db.storage.from("photos").upload(path,blob,{contentType:"image/jpeg"});
+   if(error)throw error;
+   const url=db.storage.from("photos").getPublicUrl(path).data.publicUrl;
+   await put(k,{url});halves[k]={url};say("Shared. Your partner will see it in a few seconds.");
+  }else{halves[k]={url:URL.createObjectURL(blob)};say("Added on this device only.")}
+  load();
+ }catch(err){say("That photo didn’t upload. Try a JPG or PNG, and check your connection and setup.")}
+};
+$("save").onclick=()=>c.toBlob(blob=>{
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="together-booth.png";a.click();
+ $("out").src=c.toDataURL();$("out").hidden=false;say("If nothing downloaded, press and hold the picture below to save it.");
+});
+$("copy").onclick=()=>navigator.clipboard.writeText(location.href).then(()=>say("Link copied."),()=>say("Copy the link from the address bar."));
+let armed;
+$("reset").onclick=async()=>{
+ const b=$("reset");
+ if(!armed){b.textContent="Tap again to clear all photos";armed=setTimeout(()=>{armed=0;b.textContent="Start a new strip"},4000);return}
+ clearTimeout(armed);armed=0;b.textContent="Start a new strip";
+ try{
+  if(db){writes++;const {error}=await db.from("booth").delete().eq("room",room).neq("key","meta");if(error)throw error}
+  halves={};load();
+ }catch(e){say("Couldn’t clear the strip. Try again.")}
+};
+sync();
+document.fonts.addEventListener("loadingdone",draw);
+async function refresh(){
+ if(busy)return;
+ const before=writes;
+ const {data,error}=await db.from("booth").select("key,value").eq("room",room);
+ if(error){say("Couldn’t load the shared strip. Check your Supabase setup.");return}
+ if(busy||before!=writes)return;
+ halves={};
+ for(const r of data){if(r.key=="meta")meta={...meta,...r.value};else halves[r.key]=r.value}
+ sync();load();
+ if(!ready){ready=true;say("Shared booth is on. Send your partner this page’s link.")}
+}
+if(SUPABASE_URL.startsWith("https://")){
+ room=location.hash.slice(1);
+ if(!/^[a-f0-9-]{36}$/.test(room)){room=crypto.randomUUID();try{history.replaceState(null,"","#"+room)}catch(e){}}
+ db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{global:{headers:{"x-room":room}}});
+ refresh();setInterval(refresh,4000);
+ addEventListener("hashchange",()=>location.reload());
+}else{ready=true;say("Solo mode: add your Supabase URL and key to turn on sharing.")}
+</script>
+</body>
+</html>
