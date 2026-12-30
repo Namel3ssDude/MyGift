@@ -77,6 +77,20 @@ function shape(px,py,r,col,kind){
  else{x.arc(0,0,r,0,7);x.fill()}
  x.restore();
 }
+const grain=document.createElement("canvas");grain.width=grain.height=150;
+{const g=grain.getContext("2d");for(let i=0;i<7000;i++){g.fillStyle=rnd(i)>.5?"#ffffff30":"#00000030";g.fillRect(rnd(i+1)*150|0,rnd(i+2)*150|0,1,1)}}
+const MAT={love:"#fffaf6",xmas:"#f8f1df",goth:"#171015",y2k:"#ffffff",film:"#0c0a08",night:"#eeeaf8",party:"#0d0820",anime:"#ffffff"};
+function tape(px,py,a,col){
+ x.save();x.translate(px,py);x.rotate(a);x.fillStyle=col;x.shadowColor="#0003";x.shadowBlur=5;x.shadowOffsetY=2;x.fillRect(-45,-13,90,26);
+ x.shadowColor="transparent";x.fillStyle="#ffffff44";for(let i=-40;i<40;i+=14)x.fillRect(i,-13,5,26);x.restore();
+}
+function finish(th){
+ for(let i=0;i<4;i++){const y=30+i*380,g=x.createRadialGradient(300,y+180,150,300,y+180,340); // lens vignette
+  g.addColorStop(0,"#0000");g.addColorStop(1,"#0005");x.fillStyle=g;x.fillRect(30,y,540,360);
+  const col={love:"#e98ca6cc",xmas:"#b3202acc",y2k:"#c9a7ffcc",night:"#d9c98acc"}[th];
+  if(col){i%2?tape(562,y+10,.7,col):tape(38,y+10,-.7,col)}}
+ x.fillStyle=x.createPattern(grain,"repeat");x.fillRect(0,0,600,1700);
+}
 function background(th,top,bot){
  const g=x.createLinearGradient(0,0,0,1700);g.addColorStop(0,top);g.addColorStop(1,bot);
  x.fillStyle=g;x.fillRect(0,0,600,1700);
@@ -90,7 +104,12 @@ function background(th,top,bot){
  }
  const kind={love:"heart",xmas:"flake",y2k:"spark",night:"spark",film:"dot",goth:"dot"}[th];
  const col={love:"#ffffff99",xmas:"#ffffff55",y2k:"#fff",night:"#ffe9a3aa",film:"#f0dfbd22",goth:"#ffffff22"}[th];
- for(let i=0;i<260;i++)shape(rnd(i)*600,rnd(i+500)*1700,2+rnd(i+900)*(th=="film"||th=="goth"?2:9),col,kind);
+ x.globalAlpha=.7;
+ for(let i=0;i<100;i++)shape(rnd(i)*600,rnd(i+500)*1700,2+rnd(i+900)*(th=="film"||th=="goth"?2:7),col,kind);
+ x.globalAlpha=1;
+ if(["xmas","night","party","love"].includes(th))for(let i=0;i<30;i++){const px=rnd(i+20)*600,py=rnd(i+70)*1700,r=15+rnd(i+90)*40,b=x.createRadialGradient(px,py,0,px,py,r);
+  b.addColorStop(0,th=="party"?"#ff6be866":"#fff4d055");b.addColorStop(1,"#fff0");x.fillStyle=b;x.fillRect(px-r,py-r,r*2,r*2)} // soft bokeh
+ for(let i=0;i<4;i++){x.save();x.shadowColor="#0008";x.shadowBlur=18;x.shadowOffsetY=7;x.fillStyle=MAT[th];x.fillRect(20,20+i*380,560,380-(i<3?4:0));x.restore()}
 }
 function web(px,py,dx,dy){
  x.strokeStyle="#e6dcef99";x.lineWidth=1.5;x.beginPath();
@@ -100,7 +119,7 @@ function web(px,py,dx,dy){
  x.stroke();
 }
 function decorate(th,frame){
- x.strokeStyle=frame;x.lineWidth=th=="film"?3:8;
+ x.strokeStyle=frame;x.lineWidth=th=="film"||th=="anime"?3:2;
  for(let i=0;i<4;i++)x.strokeRect(30,30+i*380,540,360);
  if(th=="love"){for(let i=0;i<4;i++){const y=30+i*380;shape(i%2?560:40,y+8,24,"#d6336c","heart");shape(i%2?532:68,y-6,12,"#fff","heart")}
   for(let q=0;q<=600;q+=30){shape(q,0,17,"#fff");shape(q,1700,17,"#fff")}}
@@ -142,7 +161,7 @@ function draw(){
    x.fillText((L?meta.left:meta.right)||(L?"left side":"right side"),px+135,py+205,250);
   }
  });
-decorate(th,frame);
+finish(th);decorate(th,frame);
  x.fillStyle=ink;x.font=`48px "${font}",Georgia,serif`;x.fillText(meta.cap||"together, even from afar",300,1580,540);
  x.font="26px Georgia,serif";
  x.fillText([meta.left,meta.right].filter(Boolean).join(" & "),300,1630,540);
