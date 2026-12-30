@@ -24,6 +24,10 @@ canvas{width:100%;display:block;border-radius:8px}
 #booth button{position:absolute;background:none;border:0;border-radius:0;padding:0}
 #booth button:focus-visible{outline:3px solid var(--ac)}
 #out{max-width:100%}
+#edit{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--card);border-top:2px solid var(--ac);padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px))}
+#edit[hidden]{display:none}
+#zoom{width:100%;max-width:400px}
+#booth button.sel{outline:3px dashed var(--ac);touch-action:none;cursor:move}
 </style>
 </head>
 <body>
@@ -40,6 +44,10 @@ canvas{width:100%;display:block;border-radius:8px}
 <div id="booth"><canvas id="c" width="600" height="1700"></canvas></div>
 <div class="row"><button id="save">Download strip</button><button id="copy">Copy our link</button><button id="reset">Start a new strip</button></div>
 <img id="out" alt="Your finished strip" hidden>
+<div id="edit" hidden>
+<label>Size: drag the slider. Move: drag the photo.<br><input type="range" id="zoom" min="1" max="3" step="0.05"></label>
+<div class="row"><button id="change">Change photo</button><button id="remove">Remove photo</button><button id="done">Done</button></div>
+</div>
 <input type="file" id="file" accept="image/*" hidden>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -59,12 +67,32 @@ anime:["Manga","#fff","#fff","#111","#111","Bangers"]};
 const $=id=>document.getElementById(id),c=$("c"),x=c.getContext("2d");
 let meta={theme:"love",left:"",right:"",cap:""},halves={},imgs={},db,room,busy=0,writes=0,target,ready=false;
 const keys=[];
+let sel,drag,dirty;
+function pick(k){
+ sel=k;$("edit").hidden=!k;document.body.style.paddingBottom=k?"150px":"";
+ for(const b of $("booth").querySelectorAll("button"))b.classList.toggle("sel",b.dataset.k==k);
+ if(k)$("zoom").value=halves[k].z||1;
+}
+async function keep(){
+ const k=dirty;if(!k||!halves[k])return;
+ if(db)try{await put(k,halves[k])}catch(e){say("Couldn’t save that adjustment. Check your connection.")}
+ if(dirty==k)dirty=null;
+}
 for(let i=0;i<4;i++)for(const s of ["L","R"]){
  const k=i+s;keys.push(k);
  const b=document.createElement("button");
  b.setAttribute("aria-label",`Add photo, snapshot ${i+1}, ${s=="L"?"left":"right"} half`);
  Object.assign(b.style,{left:(s=="L"?5:50)+"%",width:"45%",top:(30+i*380)/17+"%",height:360/17+"%"});
- b.onclick=()=>{if(!ready)return;target=k;$("file").click()};
+ b.dataset.k=k;
+ b.onclick=()=>{if(!ready)return;if(halves[k])pick(k);else{target=k;$("file").click()}};
+ b.onpointerdown=e=>{if(sel!=k||!halves[k])return;b.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY}};
+ b.onpointermove=e=>{const im=imgs[k];if(!drag||sel!=k||!halves[k]||!im||!im.naturalWidth)return;
+  const h=halves[k],r=b.getBoundingClientRect(),sc=Math.max(270/im.width,360/im.height)*(h.z||1);
+  const move=(v,d,full,view)=>full-view<1?v:Math.min(1,Math.max(0,v-d/(full-view)));
+  h.x=move(h.x??.5,(e.clientX-drag.x)*270/r.width,im.width*sc,270);
+  h.y=move(h.y??.5,(e.clientY-drag.y)*360/r.height,im.height*sc,360);
+  drag={x:e.clientX,y:e.clientY};dirty=k;draw()};
+ b.onpointerup=b.onpointercancel=()=>{if(drag){drag=null;keep()}};
  $("booth").append(b);
 }
 const rnd=n=>{const v=Math.sin(n*127.1)*43758.5;return v-Math.floor(v)};
@@ -151,9 +179,9 @@ function draw(){
  keys.forEach(k=>{
   const i=+k[0],L=k[1]=="L",px=L?30:300,py=30+i*380,im=imgs[k];
   if(im&&im.complete&&im.naturalWidth){
-   const s=Math.max(270/im.width,360/im.height),w=270/s,h=360/s;
+   const p=halves[k]||{},s=Math.max(270/im.width,360/im.height)*(p.z||1),w=270/s,h=360/s;
    x.save();if(meta.theme=="film")x.filter="sepia(.7)";if(meta.theme=="goth"||meta.theme=="anime")x.filter="grayscale(1) contrast(1.3)";
-   x.drawImage(im,(im.width-w)/2,(im.height-h)/2,w,h,px,py,270,360);x.restore();
+   x.drawImage(im,(im.width-w)*(p.x??.5),(im.height-h)*(p.y??.5),w,h,px,py,270,360);x.restore();
   }else{
    x.fillStyle=L?"#ffffffdd":"#ffffffbb";x.fillRect(px,py,270,360);
    x.fillStyle="#444";x.font="26px sans-serif";
@@ -222,8 +250,21 @@ $("reset").onclick=async()=>{
  clearTimeout(armed);armed=0;b.textContent="Start a new strip";
  try{
   if(db){writes++;const {error}=await db.from("booth").delete().eq("room",room).neq("key","meta");if(error)throw error}
-  halves={};load();
+  pick(null);halves={};load();
  }catch(e){say("Couldn’t clear the strip. Try again.")}
+};
+$("zoom").oninput=e=>{if(!halves[sel])return;halves[sel].z=+e.target.value;dirty=sel;draw()};
+$("zoom").onchange=keep;
+$("change").onclick=()=>{target=sel;pick(null);$("file").click()};
+$("done").onclick=()=>pick(null);
+$("remove").onclick=async()=>{
+ const k=sel;if(!k||!halves[k])return;
+ try{
+  if(db){busy++;writes++;
+  try{const {error}=await db.from("booth").delete().eq("room",room).eq("key",k);if(error)throw error}
+  finally{busy--}}
+  delete halves[k];dirty=null;pick(null);load();say("Photo removed.");
+ }catch(e){say("Couldn’t remove that photo. Try again.")}
 };
 sync();
 document.fonts.addEventListener("loadingdone",draw);
@@ -233,8 +274,11 @@ async function refresh(){
  const {data,error}=await db.from("booth").select("key,value").eq("room",room);
  if(error){say("Couldn’t load the shared strip. Check your Supabase setup.");return}
  if(busy||before!=writes)return;
+ const mine=dirty&&halves[dirty];
  halves={};
  for(const r of data){if(r.key=="meta")meta={...meta,...r.value};else halves[r.key]=r.value}
+ if(mine&&halves[dirty])halves[dirty]=mine;
+ if(sel&&!halves[sel])pick(null);
  sync();load();
  if(!ready){ready=true;say("Shared booth is on. Send your partner this page’s link.")}
 }
